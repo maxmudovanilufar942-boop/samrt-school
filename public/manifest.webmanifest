@@ -1,0 +1,18 @@
+{
+  "name": "Smart School",
+  "short_name": "Smart School",
+  "description": "Smart School orqali sinflar, dars jadvali, elektron davomat, BSB/CHSB baholar jurnali va ota-ona nazoratini yagona veb-saytda boshqaring.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#28192E",
+  "lang": "uz",
+  "icons": [
+    {
+      "src": "/assets/aistudio/download_33c849a7.webp",
+      "sizes": "500x397",
+      "type": "image/webp",
+      "purpose": "any"
+    }
+  ]
+}

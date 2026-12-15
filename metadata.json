@@ -1,0 +1,6 @@
+{
+  "name": "SinfReja — Sinf Xonalari Boshqaruvi",
+  "description": "O'quvchilar ro'yxati, dars jadvali, uy vazifalari va ko'rgazmali o'quv qatlamlarini boshqarish tizimi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
