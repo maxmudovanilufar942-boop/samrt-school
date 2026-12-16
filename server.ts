@@ -61,6 +61,35 @@ function ensureDataDir() {
   }
 }
 
+function getTashkentClockParts(date = new Date()): {
+  dateStr: string;
+  timeStr: string;
+  minutesOfDay: number;
+} {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Tashkent',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const getPart = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+  const year = getPart('year');
+  const month = getPart('month');
+  const day = getPart('day');
+  const hourNum = Number(getPart('hour')) % 24;
+  const minNum = Number(getPart('minute')) % 60;
+  const hourStr = String(hourNum).padStart(2, '0');
+  const minStr = String(minNum).padStart(2, '0');
+  return {
+    dateStr: `${year}-${month}-${day}`,
+    timeStr: `${hourStr}:${minStr}`,
+    minutesOfDay: hourNum * 60 + minNum,
+  };
+}
+
 function backfillLessons(lessons: LessonSlot[] | undefined): LessonSlot[] {
   const base = Array.isArray(lessons) ? lessons : INITIAL_STORE_STATE.lessons;
   const seedById = new Map(INITIAL_STORE_STATE.lessons.map((l) => [l.id, l]));
@@ -206,11 +235,32 @@ function readDb(): ClassroomStoreState {
       INITIAL_STORE_STATE.monthlyTestConfig
     );
 
+    const needsMorning8Migration = !(parsed as { telegramMorning8Migration?: boolean })
+      .telegramMorning8Migration;
+    const baseTelegramConfig = parsed.telegramConfig ?? INITIAL_STORE_STATE.telegramConfig;
+    const nextTelegramConfig = needsMorning8Migration
+      ? {
+          ...INITIAL_STORE_STATE.telegramConfig,
+          ...baseTelegramConfig,
+          dispatchTime: '08:00',
+          autoDispatchEnabled: true,
+          dispatchMode: baseTelegramConfig.dispatchMode ?? 'per_class',
+          lastDispatchedDate:
+            baseTelegramConfig.dispatchTime !== '08:00'
+              ? undefined
+              : baseTelegramConfig.lastDispatchedDate,
+        }
+      : {
+          ...INITIAL_STORE_STATE.telegramConfig,
+          ...baseTelegramConfig,
+        };
+
     const result: ClassroomStoreState & {
       bsbChsbMigrated?: boolean;
       demoBsbChsbV2Seeded?: boolean;
       classChatMultiSeeded?: boolean;
       strictSameClassRestored?: boolean;
+      telegramMorning8Migration?: boolean;
     } = {
       ...INITIAL_STORE_STATE,
       ...parsed,
@@ -227,11 +277,13 @@ function readDb(): ClassroomStoreState {
         ? parsed.testAttempts
         : INITIAL_STORE_STATE.testAttempts,
       chatMessages: nextChatMessages,
+      telegramConfig: nextTelegramConfig,
       monthlyTestConfig: safeMonthlyConfig,
       bsbChsbMigrated: true,
       demoBsbChsbV2Seeded: true,
       classChatMultiSeeded: true,
       strictSameClassRestored: true,
+      telegramMorning8Migration: true,
     };
 
     const monthlyCheck = ensureMonthlyTestsIfDue(result);
@@ -244,7 +296,8 @@ function readDb(): ClassroomStoreState {
       nextUsers.length !== parsed.users.length ||
       hasMissingChat ||
       needsMultiClassChatSeed ||
-      needsSameClassCleanup
+      needsSameClassCleanup ||
+      needsMorning8Migration
     ) {
       writeDb(monthlyCheck.db);
     }
@@ -1133,7 +1186,14 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
           ? incoming.telegramLogs
           : currentDb.telegramLogs,
         telegramConfig: incoming.telegramConfig
-          ? { ...currentDb.telegramConfig, ...incoming.telegramConfig }
+          ? {
+              ...currentDb.telegramConfig,
+              ...incoming.telegramConfig,
+              ...(incoming.telegramConfig.dispatchTime &&
+              incoming.telegramConfig.dispatchTime !== currentDb.telegramConfig?.dispatchTime
+                ? { lastDispatchedDate: undefined }
+                : {}),
+            }
           : currentDb.telegramConfig,
         monthlyTestConfig: incoming.monthlyTestConfig
           ? sanitizeMonthlyTestConfig(
@@ -1212,7 +1272,9 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
       bsbChsbMigrated?: boolean;
       demoBsbChsbV2Seeded?: boolean;
       classChatMultiSeeded?: boolean;
+      strictSameClassRestored?: boolean;
       allStudentsChatSeeded?: boolean;
+      telegramMorning8Migration?: boolean;
     } = {
       ...currentDb,
       ...incoming,
@@ -1228,7 +1290,14 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
         ? incoming.telegramLogs
         : currentDb.telegramLogs,
       telegramConfig: incoming.telegramConfig
-        ? { ...currentDb.telegramConfig, ...incoming.telegramConfig }
+        ? {
+            ...currentDb.telegramConfig,
+            ...incoming.telegramConfig,
+            ...(incoming.telegramConfig.dispatchTime &&
+            incoming.telegramConfig.dispatchTime !== currentDb.telegramConfig?.dispatchTime
+              ? { lastDispatchedDate: undefined }
+              : {}),
+          }
         : currentDb.telegramConfig,
       monthlyTestConfig: incoming.monthlyTestConfig
         ? sanitizeMonthlyTestConfig(
@@ -1240,7 +1309,9 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
       bsbChsbMigrated: true,
       demoBsbChsbV2Seeded: true,
       classChatMultiSeeded: true,
+      strictSameClassRestored: true,
       allStudentsChatSeeded: true,
+      telegramMorning8Migration: true,
     };
 
     writeDb(updatedDb);
@@ -1680,10 +1751,10 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
     res.json({ ok: true });
   });
 
-  async function sendTelegramMessageSafe(
+  async function sendTelegramChunkSafe(
     token: string,
     chatId: string,
-    text: string
+    chunk: string
   ): Promise<{ ok: boolean; error?: string }> {
     try {
       const tgRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -1691,7 +1762,7 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           chat_id: chatId,
-          text,
+          text: chunk,
           parse_mode: 'Markdown',
         }),
       });
@@ -1710,7 +1781,7 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             chat_id: chatId,
-            text,
+            text: chunk,
           }),
         });
         const plainData = (await plainRes.json().catch(() => ({}))) as {
@@ -1727,6 +1798,49 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
     } catch (err: unknown) {
       return { ok: false, error: err instanceof Error ? err.message : 'Tarmoq xatosi' };
     }
+  }
+
+  function splitTelegramMessage(text: string, maxLen = 3900): string[] {
+    if (text.length <= maxLen) return [text];
+    const chunks: string[] = [];
+    let current = '';
+    for (const line of text.split('\n')) {
+      if (line.length > maxLen) {
+        if (current) {
+          chunks.push(current);
+          current = '';
+        }
+        for (let idx = 0; idx < line.length; idx += maxLen) {
+          chunks.push(line.slice(idx, idx + maxLen));
+        }
+        continue;
+      }
+      const candidate = current ? `${current}\n${line}` : line;
+      if (candidate.length > maxLen) {
+        chunks.push(current);
+        current = line;
+      } else {
+        current = candidate;
+      }
+    }
+    if (current) chunks.push(current);
+    return chunks.length > 0 ? chunks : [text.slice(0, maxLen)];
+  }
+
+  async function sendTelegramMessageSafe(
+    token: string,
+    chatId: string,
+    text: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const chunks = splitTelegramMessage(text, 3900);
+    for (let i = 0; i < chunks.length; i += 1) {
+      const res = await sendTelegramChunkSafe(token, chatId, chunks[i]);
+      if (!res.ok) return res;
+      if (i < chunks.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
+    return { ok: true };
   }
 
   function resolveEffectiveTelegramChatId(bodyChatId: unknown, configChatId?: string): string {
@@ -1750,9 +1864,13 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
     }
     const rawToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
     const rawChat = (process.env.TELEGRAM_CHAT_ID || '').trim();
+    const clock = getTashkentClockParts();
     res.json({
       serverBotTokenConfigured: Boolean(rawToken && rawToken !== 'MY_TELEGRAM_BOT_TOKEN'),
       serverChatIdConfigured: Boolean(rawChat && rawChat !== 'MY_TELEGRAM_CHAT_ID'),
+      serverTimeZone: 'Asia/Tashkent',
+      serverDateStr: clock.dateStr,
+      serverTimeStr: clock.timeStr,
     });
   });
 
@@ -1856,9 +1974,8 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
         'https://t.me/+wdDxU7Cz7rJlMDk6'
       ).trim();
 
-      const now = new Date();
-      const todayStr = now.toISOString().slice(0, 10);
-      const timeStr = `${todayStr} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const { dateStr: todayStr, timeStr: currentTimeStr } = getTashkentClockParts();
+      const timeStr = `${todayStr} ${currentTimeStr}`;
 
       let outboundItems: Array<{ classroomName: string; text: string }> = [];
       if (Array.isArray(messages) && messages.length > 0) {
@@ -1869,7 +1986,7 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
               typeof item?.classroomName === 'string' && item.classroomName.trim()
                 ? item.classroomName.trim().slice(0, 80)
                 : 'Sinf hisoboti',
-            text: typeof item?.text === 'string' ? item.text.trim().slice(0, 4000) : '',
+            text: typeof item?.text === 'string' ? item.text.trim().slice(0, 12000) : '',
           }))
           .filter((item) => item.text.length > 0);
       } else if (mode === 'per_class') {
@@ -1883,7 +2000,7 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
           dateLabel: todayStr,
         }).map((r) => ({ classroomName: r.classroomName, text: r.text }));
       } else if (typeof message === 'string' && message.trim()) {
-        outboundItems = [{ classroomName: 'Umumiy hisobot', text: message.trim().slice(0, 4000) }];
+        outboundItems = [{ classroomName: 'Umumiy hisobot', text: message.trim().slice(0, 12000) }];
       }
 
       if (outboundItems.length === 0) {
@@ -1934,10 +2051,6 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
       const nextDb: ClassroomStoreState = {
         ...db,
         telegramLogs: [...createdLogs, ...(db.telegramLogs ?? [])].slice(0, 50),
-        telegramConfig: {
-          ...config,
-          lastDispatchedDate: todayStr,
-        },
       };
       writeDb(nextDb);
 
@@ -1957,19 +2070,28 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
     }
   });
 
+  let schedulerRunning = false;
   const telegramScheduler = setInterval(async () => {
+    if (schedulerRunning) return;
+    schedulerRunning = true;
     try {
       const db = readDb();
       const config = db.telegramConfig;
       if (!config || !config.autoDispatchEnabled || !config.dispatchTime) return;
 
-      const now = new Date();
-      const todayStr = now.toISOString().slice(0, 10);
-      const currentHours = String(now.getHours()).padStart(2, '0');
-      const currentMinutes = String(now.getMinutes()).padStart(2, '0');
-      const currentTimeStr = `${currentHours}:${currentMinutes}`;
+      const timeMatch = /^(\d{1,2}):(\d{2})$/.exec(config.dispatchTime.trim());
+      if (!timeMatch) return;
+      const targetHour = Math.min(23, Math.max(0, Number(timeMatch[1])));
+      const targetMin = Math.min(59, Math.max(0, Number(timeMatch[2])));
+      const targetMinutes = targetHour * 60 + targetMin;
 
-      if (currentTimeStr === config.dispatchTime && config.lastDispatchedDate !== todayStr) {
+      const { dateStr: todayStr, timeStr: currentTimeStr, minutesOfDay } = getTashkentClockParts();
+
+      if (
+        minutesOfDay >= targetMinutes &&
+        minutesOfDay <= targetMinutes + 1 &&
+        config.lastDispatchedDate !== todayStr
+      ) {
         const timeStr = `${todayStr} ${currentTimeStr}`;
         const effectiveToken = (
           config.botToken ||
@@ -1980,7 +2102,7 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
         const effectiveChatId = resolveEffectiveTelegramChatId('', config.chatId);
         const groupLabel = config.groupLink || 'https://t.me/+wdDxU7Cz7rJlMDk6';
 
-        const reports = buildPerClassroomTelegramReports({
+        const perClassReports = buildPerClassroomTelegramReports({
           classrooms: db.classrooms,
           students: db.students,
           attendanceRecords: db.attendanceRecords,
@@ -1989,6 +2111,17 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
           config,
           dateLabel: todayStr,
         });
+
+        const reports =
+          config.dispatchMode === 'single'
+            ? [
+                {
+                  classroomId: 'all',
+                  classroomName: 'Barcha sinflar',
+                  text: perClassReports.map((r) => r.text).join('\n\n━━━━━━━━━━━━━━\n\n'),
+                },
+              ]
+            : perClassReports;
 
         const autoLogs: ClassroomStoreState['telegramLogs'] = [];
         for (let i = 0; i < reports.length; i += 1) {
@@ -2010,11 +2143,12 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
           });
         }
 
+        const latestDb = readDb();
         const nextDb: ClassroomStoreState = {
-          ...db,
-          telegramLogs: [...autoLogs, ...(db.telegramLogs ?? [])].slice(0, 50),
+          ...latestDb,
+          telegramLogs: [...autoLogs, ...(latestDb.telegramLogs ?? [])].slice(0, 50),
           telegramConfig: {
-            ...config,
+            ...(latestDb.telegramConfig ?? config),
             lastDispatchedDate: todayStr,
           },
         };
@@ -2022,8 +2156,10 @@ function sanitizeLessonSlot(raw: Partial<LessonSlot>): LessonSlot | null {
       }
     } catch {
       // ignore
+    } finally {
+      schedulerRunning = false;
     }
-  }, 30000);
+  }, 20000);
 
   async function generateMonthlyTestsServer(
     targetMonthKey: string,

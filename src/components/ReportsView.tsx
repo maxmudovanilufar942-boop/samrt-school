@@ -476,7 +476,7 @@ export function ReportsView({
       chatId: telegramConfig?.chatId ?? '@sinfreja_maktab_9a',
       groupLink: telegramConfig?.groupLink || defaultGroupLink,
       autoDispatchEnabled: telegramConfig?.autoDispatchEnabled ?? true,
-      dispatchTime: telegramConfig?.dispatchTime || '17:30',
+      dispatchTime: telegramConfig?.dispatchTime || '08:00',
       dispatchMode: telegramConfig?.dispatchMode ?? 'per_class',
       includeAttendance: telegramConfig?.includeAttendance ?? true,
       includeGrades: telegramConfig?.includeGrades ?? true,
@@ -485,7 +485,32 @@ export function ReportsView({
     };
   }, [telegramConfig]);
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const getTashkentNow = () => {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Tashkent',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date());
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '00';
+    return {
+      dateStr: `${get('year')}-${get('month')}-${get('day')}`,
+      timeStr: `${String(Number(get('hour')) % 24).padStart(2, '0')}:${String(Number(get('minute')) % 60).padStart(2, '0')}`,
+    };
+  };
+
+  const [tashkentNow, setTashkentNow] = useState(getTashkentNow);
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setTashkentNow(getTashkentNow());
+    }, 10000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const todayStr = tashkentNow.dateStr;
   const [dispatchMode, setDispatchMode] = useState<'per_class' | 'single'>(
     effectiveConfig.dispatchMode ?? 'per_class'
   );
@@ -702,7 +727,7 @@ export function ReportsView({
       botToken: formBotToken.trim(),
       chatId: cleanedChatId || (serverStatus.serverChatIdConfigured ? '' : '@sinfreja_maktab_9a'),
       groupLink: formGroupLink.trim() || defaultGroupLink,
-      dispatchTime: formDispatchTime || '17:30',
+      dispatchTime: formDispatchTime || '08:00',
       dispatchMode: formDispatchMode,
       autoDispatchEnabled: formAutoDispatchEnabled,
       includeAttendance: formIncludeAttendance,
@@ -1032,7 +1057,9 @@ export function ReportsView({
                 <Clock className="h-3.5 w-3.5 text-blue-600" />
                 Vaqti: <span className="font-mono font-bold">{effectiveConfig.dispatchTime}</span>
                 <span className="text-[11px] text-blue-600 font-normal">
-                  {effectiveConfig.autoDispatchEnabled ? '(Har kuni avtomatik)' : '(Nofaol)'}
+                  {effectiveConfig.autoDispatchEnabled
+                    ? `(Har kuni Toshkent vaqti · Hozir ${tashkentNow.timeStr})`
+                    : '(Nofaol)'}
                 </span>
               </span>
 
@@ -2083,7 +2110,7 @@ export function ReportsView({
                   <div className="flex flex-col sm:flex-row sm:items-center gap-3 pt-1 border-t border-blue-200/60">
                     <div className="flex items-center gap-2">
                       <label className="text-xs font-medium text-slate-700 whitespace-nowrap">
-                        Kunlik yuborish vaqti:
+                        Kunlik yuborish vaqti (Toshkent · Hozir {tashkentNow.timeStr}):
                       </label>
                       <input
                         type="time"
@@ -2093,7 +2120,7 @@ export function ReportsView({
                       />
                     </div>
                     <p className="text-[11px] text-blue-800">
-                      Har kuni soat <span className="font-mono font-bold">{formDispatchTime}</span> da barcha sinflarning davomat va BSB/CHSB hisobotlari alohida-alohida yuboriladi.
+                      Har kuni Toshkent vaqti bilan soat <span className="font-mono font-bold">{formDispatchTime}</span> da barcha sinflarning davomat va BSB/CHSB hisobotlari o‘quvchilar ismlari bilan alohida-alohida yuboriladi.
                     </p>
                   </div>
                 )}

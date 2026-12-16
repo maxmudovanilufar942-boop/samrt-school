@@ -48,12 +48,12 @@ export function buildClassroomTelegramReport(params: {
     subject = 'all',
   } = params;
 
-  const classStudents = students.filter(
-    (s) => s.classroomId === classroom.id && s.status !== 'archived'
-  );
+  const classStudents = students
+    .filter((s) => s.classroomId === classroom.id && s.status !== 'archived')
+    .sort((a, b) => a.fullName.localeCompare(b.fullName));
   const studentById = new Map(classStudents.map((s) => [s.id, s]));
 
-  // Attendance calculation for this classroom
+  // Attendance records for this classroom
   const rangeRecords = attendanceRecords.filter((r) => {
     if (r.classId !== classroom.id || !studentById.has(r.studentId)) return false;
     if (startDate && r.lessonDate < startDate) return false;
@@ -61,20 +61,28 @@ export function buildClassroomTelegramReport(params: {
     return true;
   });
 
-  // If no explicit date range was passed (e.g. daily auto dispatch), prefer today's records,
+  // For daily/auto dispatch (no explicit range), prefer today's records,
   // or fall back to the latest recorded date for this classroom.
   let effectiveRecords = rangeRecords;
+  let attendanceDateUsed = dateLabel;
   if (!startDate && !endDate && rangeRecords.length > 0) {
     const todayRecords = rangeRecords.filter((r) => r.lessonDate === dateLabel);
     if (todayRecords.length > 0) {
       effectiveRecords = todayRecords;
+      attendanceDateUsed = dateLabel;
     } else {
       const latestDate = rangeRecords.reduce(
         (max, r) => (r.lessonDate > max ? r.lessonDate : max),
         rangeRecords[0].lessonDate
       );
       effectiveRecords = rangeRecords.filter((r) => r.lessonDate === latestDate);
+      attendanceDateUsed = latestDate;
     }
+  } else if (rangeRecords.length > 0) {
+    attendanceDateUsed = rangeRecords.reduce(
+      (max, r) => (r.lessonDate > max ? r.lessonDate : max),
+      rangeRecords[0].lessonDate
+    );
   }
 
   let keldi = 0;
@@ -101,34 +109,34 @@ export function buildClassroomTelegramReport(params: {
   const totalAtt = keldi + kechikdi + sababli + kelmadi;
   const presentPercent = totalAtt > 0 ? Math.round(((keldi + kechikdi) / totalAtt) * 100) : 0;
 
-  // Absentee names (taken from the latest attendance date in effectiveRecords, or current status)
-  const absentLines: string[] = [];
+  // Resolve latest per-student attendance status for named lists
+  const latestStatusByStudentId = new Map<string, 'keldi' | 'kechikdi' | 'sababli' | 'kelmadi'>();
   if (effectiveRecords.length > 0) {
-    const latestDate = effectiveRecords.reduce(
-      (max, r) => (r.lessonDate > max ? r.lessonDate : max),
-      effectiveRecords[0].lessonDate
-    );
-    const latestRecords = effectiveRecords.filter((r) => r.lessonDate === latestDate);
-    const seenIds = new Set<string>();
-    for (const r of latestRecords) {
-      if (seenIds.has(r.studentId)) continue;
-      if (r.status === 'kelmadi' || r.status === 'sababli') {
-        seenIds.add(r.studentId);
-        const st = studentById.get(r.studentId);
-        if (st) {
-          absentLines.push(
-            `• ${escapeMdText(st.fullName)} — ${r.status === 'kelmadi' ? 'Sababsiz' : 'Sababli'}`
-          );
-        }
+    for (const r of effectiveRecords) {
+      if (r.lessonDate === attendanceDateUsed) {
+        latestStatusByStudentId.set(r.studentId, r.status);
       }
     }
-  } else {
-    for (const st of classStudents) {
-      if (st.attendance === 'kelmadi' || st.attendance === 'sababli') {
-        absentLines.push(
-          `• ${escapeMdText(st.fullName)} — ${st.attendance === 'kelmadi' ? 'Sababsiz' : 'Sababli'}`
-        );
-      }
+  }
+  const keldiNames: string[] = [];
+  const kechikdiNames: string[] = [];
+  const sababliNames: string[] = [];
+  const kelmadiNames: string[] = [];
+  const absentDetailedLines: string[] = [];
+
+  for (const st of classStudents) {
+    const stStatus = latestStatusByStudentId.get(st.id) ?? st.attendance ?? 'keldi';
+    const safeName = escapeMdText(st.fullName);
+    if (stStatus === 'keldi') {
+      keldiNames.push(safeName);
+    } else if (stStatus === 'kechikdi') {
+      kechikdiNames.push(safeName);
+    } else if (stStatus === 'sababli') {
+      sababliNames.push(safeName);
+      absentDetailedLines.push(`• ${safeName} — Sababli`);
+    } else {
+      kelmadiNames.push(safeName);
+      absentDetailedLines.push(`• ${safeName} — Sababsiz`);
     }
   }
 
@@ -166,6 +174,35 @@ export function buildClassroomTelegramReport(params: {
   }
   const grade5 = classGrades.length > 0 ? `${percentToBsbGrade5(gradePercent)} baho` : '—';
 
+  // Per-student grade summary lines
+  const studentGradeLines: string[] = [];
+  for (let i = 0; i < classStudents.length; i += 1) {
+    const st = classStudents[i];
+    const stGrades = classGrades.filter((g) => g.studentId === st.id);
+    const safeName = escapeMdText(st.fullName);
+    if (stGrades.length === 0) {
+      studentGradeLines.push(`${i + 1}. ${safeName} — baho kiritilmagan`);
+    } else {
+      const b = computeBsbChsbBreakdown(
+        stGrades,
+        [],
+        undefined,
+        undefined,
+        quarter === 'all' ? undefined : quarter
+      );
+      const pct =
+        b.possibleBall > 0
+          ? b.percent
+          : Math.round(
+              stGrades.reduce((sum, g) => sum + (g.score / g.maxScore) * 100, 0) /
+                stGrades.length
+            );
+      studentGradeLines.push(
+        `${i + 1}. ${safeName} — ${pct}% (${percentToBsbGrade5(pct)} baho)`
+      );
+    }
+  }
+
   // Homework stats for this classroom
   const classHomeworks = homeworks.filter((hw) => {
     if (hw.classroomId !== classroom.id) return false;
@@ -190,9 +227,13 @@ export function buildClassroomTelegramReport(params: {
   }
   const hwPercent = hwExpected > 0 ? Math.round((hwDone / hwExpected) * 100) : 0;
 
+  const roomLabel = /xona$/i.test(classroom.roomNumber.trim())
+    ? escapeMdText(classroom.roomNumber.trim())
+    : `${escapeMdText(classroom.roomNumber.trim())}-xona`;
+
   const lines: string[] = [
     `🏫 *Smart School — ${escapeMdText(classroom.name)} hisoboti*`,
-    `📅 Sana: ${dateLabel} · 🚪 ${escapeMdText(classroom.roomNumber)}-xona`,
+    `📅 Sana: ${dateLabel} · 🚪 ${roomLabel}`,
     `👩‍🏫 Sinf rahbari: ${escapeMdText(classroom.curator)}`,
     `👥 O‘quvchilar: ${classStudents.length} nafar`,
     '',
@@ -203,26 +244,39 @@ export function buildClassroomTelegramReport(params: {
     lines.push(
       `• Keldi: ${keldi} | Kechikdi: ${kechikdi} | Sababli: ${sababli} | Kelmadi: ${kelmadi}`
     );
+    if (keldiNames.length > 0) {
+      lines.push(`• *Kelganlar (${keldiNames.length}):* ${keldiNames.join(', ')}`);
+    }
+    if (kechikdiNames.length > 0) {
+      lines.push(`• *Kechikkanlar (${kechikdiNames.length}):* ${kechikdiNames.join(', ')}`);
+    }
+    if (!config.includeAbsentees) {
+      if (sababliNames.length > 0) {
+        lines.push(`• *Sababli (${sababliNames.length}):* ${sababliNames.join(', ')}`);
+      }
+      if (kelmadiNames.length > 0) {
+        lines.push(`• *Kelmaganlar (${kelmadiNames.length}):* ${kelmadiNames.join(', ')}`);
+      }
+    }
     lines.push('');
   }
 
   if (config.includeAbsentees) {
-    if (absentLines.length > 0) {
-      lines.push(`⚠️ *Darsga kelmaganlar (${absentLines.length} nafar):*`);
-      lines.push(...absentLines.slice(0, 15));
-      if (absentLines.length > 15) {
-        lines.push(`• ...va yana ${absentLines.length - 15} nafar`);
-      }
+    if (absentDetailedLines.length > 0) {
+      lines.push(`⚠️ *Darsga kelmaganlar (${absentDetailedLines.length} nafar):*`);
+      lines.push(...absentDetailedLines);
       lines.push('');
     } else if (config.includeAttendance) {
-      lines.push(`✨ *Kelmaganlar:* Yo‘q (100% qatnashish)`);
+      lines.push(`✨ *Kelmaganlar:* Yo‘q (barcha o‘quvchilar darsda)`);
       lines.push('');
     }
   }
 
   if (config.includeGrades) {
-    lines.push(`📚 *BSB / CHSB O‘zlashtirish:* ${gradePercent}% (${grade5})`);
-    lines.push(`• Baholar soni: ${classGrades.length} ta qayd`);
+    lines.push(`📚 *BSB / CHSB O‘zlashtirish:* ${gradePercent}% (${grade5}, ${classGrades.length} ta baho)`);
+    if (studentGradeLines.length > 0) {
+      lines.push(...studentGradeLines);
+    }
     lines.push('');
   }
 
